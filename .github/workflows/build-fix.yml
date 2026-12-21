@@ -1,0 +1,528 @@
+name: Build IPA Fix
+# Manual runs can name their purpose; keep an honest branch fallback when omitted.
+run-name: ${{ inputs.run_title || github.event.head_commit.message || format('Build IPA · {0}', github.ref_name) }}
+on:
+  workflow_dispatch:
+    inputs:
+      run_title:
+        description: Optional title for this workflow run
+        type: string
+        required: false
+        default: ''
+      fork_people_only:
+        description: Build the alternative fork people view
+        type: boolean
+        required: false
+        default: false
+      validate_only:
+        description: Run tests and compile iOS without packaging an IPA
+        type: boolean
+        required: false
+        default: false
+      style_preview:
+        description: Render fixed-data simulator style screenshots
+        type: boolean
+        required: false
+        default: false
+      build_update_probe:
+        description: Build an optional 1.0.3-rc.1 IPA for testing update handoff
+        type: boolean
+        required: false
+        default: false
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read package version
+        run: echo "APP_VERSION=$(python3 Scripts/automatic_release.py version)" >> "$GITHUB_ENV"
+      - name: Select Xcode 16.4
+        run: sudo xcode-select -s /Applications/Xcode_16.4.app/Contents/Developer
+      - name: Prepare real download transport simulator
+        run: |
+          set -euo pipefail
+          SDK_VERSION=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          RUNTIME=$(xcrun simctl list runtimes -j | python3 -c 'import json,sys; version=lambda v: tuple(map(int,v.split("."))); sdk=version(sys.argv[1]); values=[r for r in json.load(sys.stdin)["runtimes"] if r.get("isAvailable") and r["identifier"].startswith("com.apple.CoreSimulator.SimRuntime.iOS-") and (17,)<=version(r["version"])<=sdk]; print(max(values,key=lambda r:version(r["version"]))["identifier"] if values else "")' "$SDK_VERSION")
+          test -n "$RUNTIME"
+          DEVICE=$(xcrun simctl create RepoPocketDownloadTransport com.apple.CoreSimulator.SimDeviceType.iPhone-15-Pro "$RUNTIME")
+          echo "DOWNLOAD_TRANSPORT_SIMULATOR=$DEVICE" >> "$GITHUB_ENV"
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+      - name: Test real download transport progress
+        run: python3 Tests/test_download_transport.py
+      - name: Clean up download transport simulator
+        if: ${{ always() && env.DOWNLOAD_TRANSPORT_SIMULATOR != '' }}
+        run: |
+          xcrun simctl shutdown "$DOWNLOAD_TRANSPORT_SIMULATOR" || true
+          xcrun simctl delete "$DOWNLOAD_TRANSPORT_SIMULATOR"
+          echo 'DOWNLOAD_TRANSPORT_SIMULATOR=' >> "$GITHUB_ENV"
+      - name: Prepare Debian archive test tools
+        run: command -v dpkg-deb >/dev/null || brew install dpkg
+      - uses: actions/cache@v4
+        with:
+          path: NativeBuild
+          key: nativegit-1.9.7-${{ runner.arch }}-${{ hashFiles('Scripts/build_native_git.sh', 'Scripts/patch_native_git.py') }}
+      - name: Prepare native Git libraries
+        run: |
+          bash Scripts/build_native_git.sh macosx
+          bash Scripts/build_native_git.sh iphoneos
+      - name: Check download navigation appearance
+        run: python3 Tests/test_download_navigation_appearance.py
+      - name: Check actions folding
+        run: python3 Tests/test_actions_folding.py
+      - name: Check disclosure card boundaries and theme observation
+        run: python3 Tests/test_disclosure_cards.py
+      - name: Check QuotaWatch scroll cards
+        run: python3 Tests/test_quota_scroll_cards.py
+      - name: Check commit file
+        run: python3 Tests/test_commit_file.py
+      - name: Check device UI feedback regressions
+        run: python3 Tests/test_device_ui_feedback.py
+      - name: Check theme resource fallback colors
+        run: python3 Tests/test_theme_color_resources.py
+      - name: Check sandbox and TrollStore package validation
+        run: python3 Tests/test_trollstore_package_variant.py
+      - name: Check deb removal
+        run: python3 Tests/test_deb_removal.py
+      - name: Check trollstore local install
+        run: python3 Tests/test_trollstore_local_install.py
+      - name: Test compact modules, theme selection and full README
+        run: python3 Tests/test_reading_density_refresh.py
+      - name: Test persistent account-isolated content snapshots
+        run: python3 Tests/test_content_snapshots.py
+      - name: Test workflow refresh and visible running lifecycle
+        run: python3 Tests/test_workflow_refresh_lifecycle.py
+      - name: Test repository Actions row session and latest-run state
+        run: python3 Tests/test_repository_workflow_status.py
+      - name: Test repository Actions polling transport and rate limits
+        run: python3 Tests/test_repository_workflow_poll_transport.py
+      - name: Test path-specific commit metadata and starred update time
+        run: python3 Tests/test_path_commit_metadata.py
+      - name: Test compact directory rows, ordering and separate navigation
+        run: python3 Tests/test_compact_directory_rows.py
+      - name: Test remote history plans and expected-head publication
+        run: python3 Tests/test_remote_history_cleanup.py
+      - name: Test PR merge, squash and rebase selection
+        run: python3 Tests/test_pr_merge_methods.py
+      - name: Test durable repository favorites and official Star lists
+        run: python3 Tests/test_repository_collections.py
+      - name: Test star list reorder and multi-selection contracts
+        run: python3 Tests/test_star_list_interactions.py
+      - name: Test account-scoped star-list order reconciliation
+        run: python3 Tests/test_star_list_local_order.py
+      - name: Test pinned native Git parser patch
+        run: python3 Tests/test_native_git_patch.py
+      - name: Test native local Git backend
+        run: python3 Tests/test_local_git_native.py
+      - name: Test Filza foreground refresh and explicit remote association
+        run: python3 Tests/test_local_git_external_refresh.py
+      - name: Test original-folder persistence and editing
+        run: python3 Tests/test_local_git_store.py
+      - name: Test explicit TrollStore project paths and directory identity
+        run: python3 Tests/test_local_git_path_import.py
+      - name: Test local project page lifecycle
+        run: python3 Tests/test_local_git_ui.py
+      - name: Test local history recovery and unpublished safety models
+        run: python3 Tests/test_local_git_history_model.py
+      - name: Test guarded production local history operations
+        run: python3 Tests/test_local_git_workspace.py
+      - name: Test persistent merge conflict resolution and abort safety
+        run: python3 Tests/test_local_git_conflict.py
+      - name: Test independent staging and staged commit safety
+        run: python3 Tests/test_local_git_stage.py
+      - name: Test exact local history count and bounded pagination
+        run: python3 Tests/test_local_history_pagination.py
+      - name: Test local branch rename without remote changes
+        run: python3 Tests/test_local_branch_rename.py
+      - name: Test remote branch rename keeps commits
+        run: python3 Tests/test_remote_branch_rename.py
+      - name: Test long press file deletion and native ZIP completion
+        run: python3 Tests/test_file_feedback.py
+      - name: Test frozen file sheet requests and dismissal lifecycle
+        run: python3 Tests/test_local_file_presentation.py
+      - name: Test language-aware code and automatic text reading
+        run: python3 Tests/test_source_code.py
+      - name: Test repository file preview rules
+        run: python3 Tests/test_repository_file_preview_rules.py
+      - name: Test repository file preview integration
+        run: python3 Tests/test_repository_preview_integration.py
+      - name: Test Fila-style literal search, replacement and highlights
+        run: python3 Tests/test_source_text_search.py
+      - name: Test shared code and patch content zoom
+        run: python3 Tests/test_content_zoom.py
+      - name: Test full workflow logs and read-only line decorations
+        run: python3 Tests/test_workflow_log_presentation.py
+      - name: Test compact settings and native menu actions
+        run: python3 Tests/test_settings_layout.py
+      - name: Test live theme selection and official releases in-app routing
+        run: python3 Tests/test_settings_menu_state.py
+      - name: Test continuous page groups and pagination
+        run: python3 Tests/test_compact_page_groups.py
+      - name: Test continuous search and inbox groups
+        run: python3 Tests/test_compact_search_inbox_groups.py
+      - name: Test continuous upload and destination groups
+        run: python3 Tests/test_compact_upload_groups.py
+      - name: Test continuous local project and history groups
+        run: python3 Tests/test_compact_local_history_groups.py
+      - name: Test continuous workflow and release groups
+        run: python3 Tests/test_compact_workflow_release_groups.py
+      - name: Test continuous social and activity groups
+        run: python3 Tests/test_compact_social_activity_groups.py
+      - name: Test continuous local Git groups
+        run: python3 Tests/test_compact_git_groups.py
+      - name: Test continuous account groups
+        run: python3 Tests/test_compact_account_groups.py
+      - name: Test continuous local project main groups
+        run: python3 Tests/test_compact_local_main_groups.py
+      - name: Test continuous metadata and statistics groups
+        run: python3 Tests/test_compact_metadata_stats_groups.py
+      - name: Test continuous home groups
+        run: python3 Tests/test_compact_home_groups.py
+      - name: Test continuous operation groups
+        run: python3 Tests/test_compact_operation_groups.py
+      - name: Test continuous community groups
+        run: python3 Tests/test_compact_community_groups.py
+      - name: Test inherited upload destinations and overwrite confirmation
+        run: |
+          python3 Tests/test_upload_destination.py
+          python3 Tests/test_photo_library.py
+          python3 Tests/test_comment_photos.py
+      - name: Test strict repository upload size and aggregate boundaries
+        run: python3 Tests/test_repository_upload_limits.py
+      - name: Test mobile editor, directory search and exact pushed builds
+        run: python3 Tests/test_mobile_editor.py
+      - name: Test four-package workflow and deployment consistency
+        run: python3 Tests/test_four_packages_workflow.py
+      - name: Test current app, share extension and Debian release version
+        run: python3 Tests/test_current_release_version.py
+      - name: Test strictly newer releases, authored notes and verified artifact publication
+        run: python3 Tests/test_auto_release.py
+      - name: Test integrated upload release and external file routes
+        run: python3 Tests/test_flow_integration.py
+      - name: Test iOS 15 compatibility and context-specific menu routes
+        run: python3 Tests/test_ios15_compatibility.py
+      - name: Test Debian package layouts, signatures and rejection cases
+        run: python3 Tests/test_packages.py
+      - name: Test shared editor save locks and guarded persistence
+        run: python3 Tests/test_shared_editor_lifecycle.py
+      - name: Test UIKit nested menus and current action state
+        run: python3 Tests/test_native_action_menu.py
+      - name: Test failed-job rerun requests and confirmation lifetime
+        run: python3 Tests/test_workflow_rerun.py
+      - name: Test workflow filter row layout and toolbar confirmation
+        run: python3 Tests/test_workflow_filter_layout.py
+      - name: Test workspace and local project disclosure boundaries
+        run: python3 Tests/test_global_ui_workspace.py
+      - name: Test release management deduplication and deb disclosures
+        run: python3 Tests/test_global_ui_release.py
+      - name: Test browsing settings and statistics compact routes
+        run: python3 Tests/test_global_ui_browsing.py
+      - name: Test recursive local project file search
+        run: python3 Tests/test_local_project_search.py
+
+      - name: Test local branch creation, safe checkout and first push
+        run: python3 Tests/test_local_branches.py
+      - name: Test guarded local and remote branch deletion
+        run: python3 Tests/test_branch_deletion.py
+      - name: Test local ordinary and squash branch merge
+        run: python3 Tests/test_local_git_merge.py
+      - name: Test protected remote pull request squash merge
+        run: python3 Tests/test_remote_branch_merge.py
+      - name: Test separate local and remote merge entries
+        run: python3 Tests/test_branch_merge_entry.py
+      - name: Test release target readiness lifecycle and account isolation
+        run: python3 Tests/test_release_target_lifecycle.py
+      - name: Test release editor scroll, inbox and screenshot fixtures
+        run: python3 Tests/test_release_editor_lifecycle.py
+      - name: Test workflow dispatch requests and confirmation lifecycle
+        run: python3 Tests/test_workflow_dispatch.py
+      - name: Test workflow YAML schemas defaults and typed input transport
+        run: python3 Tests/test_workflow_inputs.py
+      - name: Test upstream activity baselines and branch selection
+        run: python3 Tests/test_upstream_watch.py
+      - name: Test bounded README image recovery
+        run: python3 Tests/test_readme_image_recovery.py
+      - name: Test explicit avatar cache revalidation
+        run: python3 Tests/test_avatar_refresh.py
+      - name: Copy link entry points
+        run: python3 Tests/test_copy_link_menu.py
+      - name: Test build workflow entry points
+        run: python3 Tests/test_build_workflow.py
+      - name: Test home search, quoted replies and daily activity coverage
+        run: python3 Tests/test_home_community.py
+      - name: Test issue deletion permissions and confirmed GraphQL mutation
+        run: python3 Tests/test_issue_deletion.py
+      - name: Test direct repository search routing
+        run: python3 Tests/test_repository_search_routing.py
+      - name: Test inline attachment downloads
+        run: python3 Tests/test_release_asset_download.py
+      - name: Test follow requests, permissions and account races
+        run: python3 Tests/test_user_follow.py
+      - name: Test community reads, pagination, filters and OAuth rules
+        run: python3 Tests/test_community.py
+      - name: Test first login and additional accounts with social authorization
+        run: python3 Tests/test_oauth_login.py
+      - name: Test local social platform icons and general link editor
+        run: python3 Tests/test_social_platforms.py
+      - name: Test complete native UI failure diagnostics
+        run: python3 Tests/test_style_failure_diagnostics.py
+      - name: Test share inbox and repository social navigation
+        run: python3 Tests/test_share_social.py
+      - name: Test native collaboration transport, scoped statistics and README folding
+        run: python3 Tests/test_native_repository.py
+      - name: Test workflow multi-selection and account-bound batch deletion
+        run: python3 Tests/test_workflow_selection.py
+      - name: Test README rendering, badge document and raw format fallback
+        run: python3 Tests/test_readme_rendering.py
+      - name: Test file-page Markdown HTML rendering and local fallback
+        run: python3 Tests/test_markdown_file_render.py
+      - name: Test original baseline historic commit and disk download regressions
+        run: python3 Tests/test_workspace_baseline.py
+      - name: Test production local checkbox and strict commit eligibility
+        run: python3 Tests/test_local_selection.py
+      - name: Test scanner, selective commit and three-way pull
+        run: python3 Tests/test_local_store.py
+      - name: Test linked original folders, bookmark restore and exact deletion
+        run: python3 Tests/test_linked_workspaces.py
+      - name: Test ZIPFoundation safe extraction
+        run: python3 Tests/test_workspace_zip.py
+      - name: Test workspace and TrollFools UI contracts
+        run: python3 Tests/test_workspace_troll_static.py
+      - name: Test queue and streamed blob core
+        run: python3 Tests/test_repo_queue.py
+      - name: Test metadata-only plugin editing
+        run: python3 Tests/test_troll_metadata.py
+      - name: Test owned repository description editing and inert scroll behavior
+        run: python3 Tests/test_repository_description.py
+      - name: Test repository deletion with network-free mocks and account management
+        run: python3 Tests/test_repository_deletion.py
+      - name: Test manual update SemVer and transient notice contracts
+        run: python3 Tests/test_app_update.py
+      - name: Test production update notice lifecycle mocks
+        run: python3 Tests/test_update_notice.py
+      - name: Test app-entry update notification, 15-minute window and settings version row
+        run: python3 Tests/test_update_notification.py
+      - name: Test dynamic update group boundaries and production Swift corner geometry
+        run: python3 Tests/test_update_groups.py
+      - name: Test production GitHub repository links and shared input contracts
+        run: python3 Tests/test_repository_input.py
+      - name: Test repository menu canonical links and isolated fork mocks
+        run: python3 Tests/test_repository_copy_link.py
+      - name: Test shared success feedback queue and account isolation
+        run: python3 Tests/test_feedback.py
+      - name: Test branch-scoped file, folder and raw links
+        run: python3 Tests/test_repository_content_link.py
+      - name: Test existing fork status and account isolation
+        run: python3 Tests/test_repository_fork_status.py
+      - name: Test production star state and account guards with network-free mocks
+        run: python3 Tests/test_repository_star.py
+      - name: Test repository statistics and legacy decoding
+        run: python3 Tests/test_repository_statistics.py
+      - name: Test multi-account isolation and avatar repository models
+        run: python3 Tests/test_accounts.py
+      - name: Test Desktop history, diff and branches
+        run: python3 Tests/test_desktop.py
+      - name: Test selection lifecycle, refresh and landscape contracts
+        run: python3 Tests/test_selection_lifecycle.py
+      - name: Test equal-width cards and soft grouped UI
+        run: python3 Tests/test_soft_groups.py
+      - name: Test always-visible repository list contracts
+        run: python3 Tests/test_repository_disclosure.py
+      - name: Test external download folder authorization and account lifecycle
+        run: python3 Tests/test_download_store.py
+      - name: Test UTF-8 workspace ZIP entry names
+        run: python3 Tests/test_zip_filename_encoding.py
+      - name: Test foreground inertness and operation guards
+        run: python3 Tests/test_manual_refresh.py
+      - name: Test document picker identity and cancellation contracts
+        run: python3 Tests/test_workspace_picker.py
+      - name: Test folding search history and fail-closed permissions
+        run: python3 Tests/test_folding_search_safety.py
+      - name: Test repository UI performance and parent cache contracts
+        run: python3 Tests/test_repository_ui_performance.py
+      - name: Test restored Browser navigation without repository release requests
+        run: python3 Tests/test_browser_no_releases.py
+      - name: Test lazy directory navigation contract
+        run: python3 Tests/test_lazy_directory_navigation.py
+      - name: Test local diff production model and preview contracts
+        run: python3 Tests/test_local_diff.py
+      - name: Test bounded release management and commit patch parser
+        run: python3 Tests/test_release_management.py
+      - name: Test final publishing and update session production models
+        run: python3 Tests/test_final_publish.py
+      - name: Test TrollStore install encoding, fallbacks and update probe eligibility
+        run: python3 Tests/test_trollstore_update.py
+      - name: Test repository page request lifetime and approved interface changes
+        run: python3 Tests/test_repository_page_lifecycle.py
+      - name: Test Swift source structure before compiling
+        run: python3 Tests/test_swift_structure.py
+      - name: Test native routing for GitHub links
+        run: python3 Tests/test_native_link_routing.py
+      - name: Test upstream sync request shapes, conflicts and fast-forward apply
+        run: python3 Tests/test_upstream_sync.py
+      - name: Generate Xcode project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - name: Compile iOS app
+        run: |
+          set -o pipefail
+          xcodebuild -project RepoPocket.xcodeproj -scheme RepoPocket -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' -derivedDataPath build CODE_SIGNING_ALLOWED=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS='$(inherited) ${{ inputs.fork_people_only && 'FORK_PEOPLE_ONLY' || '' }}' build | tee build.log
+      - name: Ad-hoc sign and package IPA
+        if: ${{ !inputs.validate_only }}
+        run: |
+          set -euo pipefail
+          APP=build/Build/Products/Release-iphoneos/RepoPocket.app
+          test -d "$APP"
+          if /usr/libexec/PlistBuddy -c 'Print :CADisableMinimumFrameDurationOnPhone' "$APP/Info.plist" >/dev/null 2>&1; then
+            echo 'Unexpected high refresh-rate opt-in in packaged app'
+            exit 1
+          fi
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Info.plist")" = "$APP_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$APP/Info.plist")" = "15.0"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :UIFileSharingEnabled' "$APP/Info.plist")" = "true"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :LSSupportsOpeningDocumentsInPlace' "$APP/Info.plist")" = "true"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")" = "$APP_VERSION"
+          test "$(lipo -archs "$APP/RepoPocket")" = "arm64"
+          EXT="$APP/PlugIns/RepoPocketShare.appex"
+          test -d "$EXT"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$EXT/Info.plist")" = "$APP_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$EXT/Info.plist")" = "$APP_VERSION"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :MinimumOSVersion' "$EXT/Info.plist")" = "15.0"
+          codesign --force --sign - --entitlements ShareExtension/Entitlements.plist "$EXT"
+          codesign --verify --strict "$EXT"
+          codesign --display --entitlements :- "$EXT"
+          codesign --force --sign - --entitlements Entitlements.plist "$APP"
+          codesign --verify --deep --strict "$APP"
+          codesign --display --entitlements :- "$APP"
+          mkdir -p dist/Payload
+          cp -R "$APP" dist/Payload/
+          # IPA/TIPA keep the 1.2.2 sandbox baseline; preserve $APP for both debs.
+          IPA_APP=dist/Payload/RepoPocket.app
+          codesign --force --sign - --entitlements Packaging/IPA.entitlements "$IPA_APP"
+          codesign --verify --deep --strict "$IPA_APP"
+          python3 Scripts/verify-ipa.py "$IPA_APP"
+          cd dist
+          zip -qry RepoPocket.ipa Payload
+          unzip -t RepoPocket.ipa
+          mkdir verify
+          unzip -q RepoPocket.ipa -d verify
+          codesign --verify --deep --strict verify/Payload/RepoPocket.app
+          python3 ../Scripts/verify-ipa.py verify/Payload/RepoPocket.app
+          shasum -a 256 RepoPocket.ipa > RepoPocket.ipa.sha256
+          shasum -a 256 -c RepoPocket.ipa.sha256
+          cp RepoPocket.ipa RepoPocket.tipa
+          cmp RepoPocket.ipa RepoPocket.tipa
+          cd ..
+          bash Scripts/package-deb.sh --app "$APP" --output "$PWD/dist" --flavor roothide --sign-mode preserve
+          bash Scripts/package-deb.sh --app "$APP" --output "$PWD/dist" --flavor rootless --sign-mode preserve
+          cd dist
+          test -s "RepoPocket_${APP_VERSION}_iphoneos-arm64e.deb"
+          test -s "RepoPocket_${APP_VERSION}_iphoneos-arm64.deb"
+          shasum -a 256 RepoPocket.ipa RepoPocket.tipa "RepoPocket_${APP_VERSION}_iphoneos-arm64e.deb" "RepoPocket_${APP_VERSION}_iphoneos-arm64.deb" > SHA256SUMS
+          shasum -a 256 -c SHA256SUMS
+          cd ..
+          python3 Scripts/automatic_release.py manifest --assets dist
+      - uses: actions/upload-artifact@v4
+        if: ${{ !inputs.validate_only }}
+        with:
+          name: RepoPocket
+          path: |
+            dist/RepoPocket.ipa
+            dist/RepoPocket.ipa.sha256
+            dist/RepoPocket.tipa
+            dist/RepoPocket_*_iphoneos-arm64e.deb
+            dist/RepoPocket_*_iphoneos-arm64.deb
+            dist/*.deb.sha256
+            dist/*.deb.verification.json
+            dist/SHA256SUMS
+            dist/build-info.json
+          retention-days: 30
+      - name: Package optional update probe
+        if: ${{ inputs.build_update_probe && !inputs.validate_only }}
+        run: |
+          set -euo pipefail
+          APP=probe/Payload/RepoPocket.app
+          mkdir -p probe/Payload
+          cp -R build/Build/Products/Release-iphoneos/RepoPocket.app "$APP"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.3-rc.1' "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 4' "$APP/Info.plist"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Info.plist")" = "4"
+          EXT="$APP/PlugIns/RepoPocketShare.appex"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.3-rc.1' "$EXT/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleVersion 4' "$EXT/Info.plist"
+          codesign --force --sign - --entitlements ShareExtension/Entitlements.plist "$EXT"
+          codesign --force --sign - --entitlements Packaging/IPA.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+          python3 Scripts/verify-ipa.py "$APP"
+          cd probe
+          zip -qry RepoPocket-1.0.3-rc.1.ipa Payload
+          unzip -t RepoPocket-1.0.3-rc.1.ipa
+          mkdir verify
+          unzip -q RepoPocket-1.0.3-rc.1.ipa -d verify
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' verify/Payload/RepoPocket.app/Info.plist)" = "1.0.3-rc.1"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' verify/Payload/RepoPocket.app/Info.plist)" = "4"
+          codesign --verify --deep --strict verify/Payload/RepoPocket.app
+          python3 ../Scripts/verify-ipa.py verify/Payload/RepoPocket.app
+          shasum -a 256 RepoPocket-1.0.3-rc.1.ipa > RepoPocket-1.0.3-rc.1.ipa.sha256
+          shasum -a 256 -c RepoPocket-1.0.3-rc.1.ipa.sha256
+      - uses: actions/upload-artifact@v4
+        if: ${{ inputs.build_update_probe && !inputs.validate_only }}
+        with:
+          name: RepoPocket-update-probe
+          path: |
+            probe/RepoPocket-1.0.3-rc.1.ipa
+            probe/RepoPocket-1.0.3-rc.1.ipa.sha256
+          retention-days: 30
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: build-log
+          path: build.log
+
+      - name: Build simulator Debug app
+        if: ${{ inputs.style_preview }}
+        run: |
+          set -o pipefail
+          bash Scripts/build_native_git.sh iphonesimulator
+          xcodebuild -project RepoPocket.xcodeproj -scheme RepoPocket -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath preview-build CODE_SIGNING_ALLOWED=NO ARCHS=arm64 ONLY_ACTIVE_ARCH=YES build > preview-build.log 2>&1 || { tail -100 preview-build.log; exit 1; }
+      - name: Render fixed-data account and repository screens
+        if: ${{ inputs.style_preview }}
+        run: bash Scripts/run_style_preview.sh
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && inputs.style_preview }}
+        with:
+          name: simulator-style-preview
+          path: |
+            screenshots/*.png
+            screenshots/*.mp4
+            local-git-recording.log
+            preview-build.log
+            app-preview.log
+            style-tests.log
+            style-tests.xcresult
+  publish:
+    name: Publish a newer stable version
+    needs: build
+    if: ${{ needs.build.result == 'success' && !inputs.validate_only && !inputs.fork_people_only && !inputs.build_update_probe && github.repository == 'wm0104/RepoPocket' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/test') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: repopocket-stable-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: RepoPocket
+          path: dist
+      - name: Verify the build and publish only a higher version with its notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 Scripts/automatic_release.py publish --assets dist --sha "$GITHUB_SHA"
