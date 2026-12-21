@@ -633,9 +633,17 @@ struct BrowserView: View {
                 ], showHistory: { guard !busy, api.isCurrentSession else { return }; showingHistory = true })
         }
         .repositoryForkConfirmation(forkMenu, api: api)
-        .appNavigationDestination(isPresented: Binding(get: { openedPathCommit != nil }, set: { if !$0 { openedPathCommit = nil } })) {
-            if let commit = openedPathCommit {
+        // Present commit details as a sheet: registering this route as a fifth
+        // navigationDestination on BrowserView freezes repository navigation
+        // on some iOS 16/17 devices (upstream issue #9, since 1.2.1).
+        .sheet(item: $openedPathCommit) { commit in
+            AppNavigationStack {
                 CommitDetailView(api: api, repo: repo, sha: commit.oid)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("关闭") { openedPathCommit = nil }
+                        }
+                    }
             }
         }
         .appNavigationDestination(isPresented: $showingHistory) {
