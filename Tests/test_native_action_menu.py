@@ -69,7 +69,9 @@ class NativeMenuTests(unittest.TestCase):
         self.assertNotIn('.downloadCompletionNotice(', app)
         self.assertIn('AppFeedback.show("下载完成", session: session)', app)
         self.assertIn('.appNavigationDestination(isPresented: $showingHistory)', app)
-        self.assertNotIn('NavigationStack', app)
+        # Only the commit-detail sheet may open its own stack (issue #9 fix).
+        self.assertEqual(app.count('AppNavigationStack'), 1)
+        self.assertNotIn(' NavigationStack', app)
         for token in ['RepositoryStarActionHost(', 'RepositoryForkActionHost(', '.submenu("分支与历史"', 'perform: showHistory']:
             self.assertIn(token, bridge)
         star, fork = source('RepositoryStarUI.swift'), source('RepositoryForkMenu.swift')
