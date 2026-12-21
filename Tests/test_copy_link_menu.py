@@ -14,7 +14,8 @@ FILE = APP.split('struct FileView: View {', 1)[1].split('\nstruct ', 1)[0]
 ROWS = BROWSER.split('@SoftGroupRowsBuilder private var directoryRows:', 1)[1].split('var body: some View {', 1)[0]
 
 # Toolbar menus keep only the repository link; the per-file and per-folder copies are long-press.
-assert BROWSER.count('.toolbar {') == 1
+# Browser toolbar plus the commit-detail sheet close toolbar (issue #9 fix).
+assert BROWSER.count('.toolbar {') == 2
 browser_toolbar = BROWSER.split('.toolbar {', 1)[1]
 assert 'title: "复制仓库链接"' in browser_toolbar
 assert 'perform: { copyFeedback.copy(repo) }' in browser_toolbar
