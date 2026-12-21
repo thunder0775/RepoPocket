@@ -47,7 +47,9 @@ class DirectoryNavigationTests(unittest.TestCase):
         self.assertIn('.appNavigationDestination(isPresented: $showingHistory)', browser)
         self.assertIn('HistoryView(api: api, repo: repo, branch: activeBranch)', browser)
         self.assertIn('showingHistory = true', browser)
-        self.assertNotIn('NavigationStack', browser)
+        # Only the commit-detail sheet may open its own stack (issue #9 fix).
+        self.assertEqual(browser.count('AppNavigationStack'), 1)
+        self.assertNotIn(' NavigationStack', browser)
 
     def test_destination_file_defers_construction(self):
         self.assertTrue(DEST.exists())
