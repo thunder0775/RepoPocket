@@ -1,6 +1,7 @@
 import SwiftUI
 
-struct PathCommitMetadata: Codable {
+struct PathCommitMetadata: Codable, Identifiable {
+    var id: String { oid }
     let oid: String
     let messageHeadline: String
     let committedDate: String?
