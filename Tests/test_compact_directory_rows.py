@@ -92,10 +92,12 @@ class CompactDirectoryRowsTests(unittest.TestCase):
         self.assertNotIn('navigationDestination', link, 'Destination registration must stay outside the lazy List')
         browser = (ROOT / 'RepoPocket/RepoPocketApp.swift').read_text(encoding='utf-8').split('struct BrowserView:', 1)[1].split('struct FileView:', 1)[0]
         self.assertEqual(directory_rows().count('{ openedPathCommit = $0 }'), 2)
-        route = browser.split('.appNavigationDestination(isPresented: Binding(get: { openedPathCommit != nil }', 1)[1].split('.appNavigationDestination', 1)[0]
-        self.assertIn('if !$0 { openedPathCommit = nil }', route)
-        self.assertIn('if let commit = openedPathCommit', route)
+        # Issue #9: a fifth navigationDestination on BrowserView freezes
+        # repository navigation on some iOS 16/17 devices; use a sheet.
+        self.assertNotIn('openedPathCommit != nil', browser)
+        route = browser.split('.sheet(item: $openedPathCommit)', 1)[1].split('.appNavigationDestination', 1)[0]
         self.assertIn('CommitDetailView(api: api, repo: repo, sha: commit.oid)', route)
+        self.assertIn('Button("关闭") { openedPathCommit = nil }', route)
         self.assertNotIn('.opacity(0)', link)
         self.assertNotIn('.accessibilityHidden(true)', link)
         self.assertIn('.accessibilityLabel(path + " 最近提交：" + commit.messageHeadline)', link)
